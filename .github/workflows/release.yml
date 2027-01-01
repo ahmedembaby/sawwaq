@@ -57,14 +57,15 @@ jobs:
 
       - name: Build
         env:
-          KS: ${{ runner.temp }}/ks/sawwaq.jks
           KS_PASS: ${{ secrets.SAWW_KEYSTORE_PASS }}
           ALIAS: ${{ secrets.SAWW_KEY_ALIAS }}
-          BT: ${{ env.ANDROID_HOME }}/build-tools/34.0.0
-          AJ: ${{ env.ANDROID_HOME }}/platforms/android-34/android.jar
-          JH: ${{ env.JAVA_HOME }}
-          OUT: ${{ runner.temp }}/build
         run: |
+          # JAVA_HOME / ANDROID_HOME come from the runner, not from the env context.
+          export JH="$JAVA_HOME"
+          export BT="$ANDROID_HOME/build-tools/34.0.0"
+          export AJ="$ANDROID_HOME/platforms/android-34/android.jar"
+          export KS="$RUNNER_TEMP/ks/sawwaq.jks"
+          export OUT="$RUNNER_TEMP/build"
           chmod +x build.sh
           ./build.sh
           cp "$OUT/sawwaq.apk" "sawwaq-${{ steps.v.outputs.name }}.apk"
