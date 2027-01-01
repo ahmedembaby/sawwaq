@@ -128,8 +128,18 @@ public class Recorder {
         }
     }
 
+    private long lastCooldownLogAt = 0;
+
     private void handleUtterance(byte[] pcm) {
         if (pcm.length < RATE) return; // under half a second, not worth a call
+        if (System.currentTimeMillis() < Llm.sttCooldownUntil) {
+            if (System.currentTimeMillis() - lastCooldownLogAt > 30000) {
+                lastCooldownLogAt = System.currentTimeMillis();
+                Log.add(Log.Kind.INFO, "الصوت واقف مؤقتاً — اكتب أمرك دلوقتي",
+                        Llm.lastSttError);
+            }
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastUploadAt < 1200) return;
         lastUploadAt = now;

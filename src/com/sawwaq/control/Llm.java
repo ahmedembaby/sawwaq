@@ -222,46 +222,170 @@ public class Llm {
         return r;
     }
 
-    /** Sends one recorded utterance to a model that reads audio and returns the words. */
+    public static final String[] STT_FALLBACKS = {
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+    };
+    public static volatile long sttCooldownUntil = 0;
+    public static volatile String lastSttModel = "";
+    public static volatile String lastSttError = "";
+
+    /** Models worth trying for audio, best first: the chosen one, the live catalogue, then built-ins. */
+    public static List<String> sttChain(Context c) {
+        List<String> out = new ArrayList<>();
+        out.add(Prefs.sttModel(c));
+        String cached = Prefs.sp(c).getString("sttCatalogue", "");
+        if (cached != null && !cached.isEmpty()) {
+            for (String s : cached.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty() && !out.contains(t)) out.add(t);
+            }
+        }
+        for (String s : STT_FALLBACKS) if (!out.contains(s)) out.add(s);
+        return out;
+    }
+
+    /** Asks the gateway which free models accept audio and remembers them for the rotation. */
+    public static void refreshSttCatalogue(Context c) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpResult r = get(Prefs.endpoint(c).replaceAll("/+$", "") + "/v1/models", Prefs.getApiKey(c));
+                if (r.code < 200 || r.code >= 300) {
+                    Log.add(Log.Kind.WARN, "مقدرتش أجيب قائمة موديلات الصوت", "HTTP " + r.code);
+                    return;
+                }
+                try {
+                    JSONArray data = new JSONObject(r.body).optJSONArray("data");
+                    StringBuilder ids = new StringBuilder();
+                    int n = 0;
+                    for (int i = 0; data != null && i < data.length(); i++) {
+                        JSONObject m = data.optJSONObject(i);
+                        if (m == null || !m.optBoolean("isFree", false)) continue;
+                        JSONObject arch = m.optJSONObject("architecture");
+                        JSONArray mods = arch == null ? null : arch.optJSONArray("input_modalities");
+                        boolean audio = false;
+                        for (int k = 0; mods != null && k < mods.length(); k++) {
+                            if ("audio".equals(mods.optString(k))) audio = true;
+                        }
+                        if (!audio) continue;
+                        if (n++ > 0) ids.append(',');
+                        ids.append(m.optString("id", ""));
+                    }
+                    Prefs.put(c, "sttCatalogue", ids.toString());
+                    Log.add(Log.Kind.INFO, "موديلات الصوت المجانية: " + n, ids.toString());
+                } catch (Throwable t) {
+                    Log.add(Log.Kind.WARN, "قائمة موديلات الصوت مش مفهومة", "");
+                }
+            }
+        }, "sawwaq-stt-list").start();
+    }
+
+    private static HttpResult get(String url, String key) {
+        HttpResult r = new HttpResult();
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setConnectTimeout(12000);
+            con.setReadTimeout(20000);
+            con.setRequestProperty("Accept", "application/json");
+            con.setRequestProperty("User-Agent", "sawwaq-android");
+            if (key != null && !key.isEmpty()) con.setRequestProperty("Authorization", "Bearer " + key);
+            r.code = con.getResponseCode();
+            InputStream is = r.code >= 400 ? con.getErrorStream() : con.getInputStream();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                br.close();
+                r.body = sb.toString();
+            }
+        } catch (Exception e) {
+            r.code = -1;
+            r.body = e.getClass().getSimpleName();
+        } finally {
+            if (con != null) con.disconnect();
+        }
+        return r;
+    }
+
+    /** Sends one recorded utterance to a model that reads audio; rotates on a dead provider. */
     public static String transcribe(Context c, byte[] wav) {
         if (wav == null || wav.length < 8000) return null;
+        long now = System.currentTimeMillis();
+        if (now < sttCooldownUntil) {
+            lastSttError = "كل موديلات الصوت واقعة — هستنى " + ((sttCooldownUntil - now) / 1000) + "ث";
+            return null;
+        }
         String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
-        String model = Prefs.sttModel(c);
         String prompt = "فرّغ الكلام المسموع في الملف. اكتب النص بس من غير أي شرح، "
                 + "وبنفس اللغة اللي اتكلم بيها. لو مفيش كلام مفهوم اكتب: فاضي";
-        StringBuilder b = new StringBuilder();
-        b.append("{\"model\":\"").append(U.esc(model)).append("\",\"max_tokens\":400,\"temperature\":0,");
-        b.append("\"messages\":[{\"role\":\"user\",\"content\":[");
-        b.append("{\"type\":\"text\",\"text\":\"").append(U.esc(prompt)).append("\"},");
-        b.append("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"").append(b64)
-                .append("\",\"format\":\"wav\"}}]}]}");
         String base = Prefs.endpoint(c).replaceAll("/+$", "");
         String url = base.endsWith("/chat/completions") ? base
                 : (base.endsWith("/v1") ? base + "/chat/completions" : base + "/v1/chat/completions");
-        HttpResult r = post(url, Prefs.getApiKey(c), b.toString());
-        if (r.code < 200 || r.code >= 300) {
-            Log.add(Log.Kind.WARN, "تفريغ الصوت: HTTP " + r.code, U.clip(r.body, 120));
-            return null;
+
+        List<String> chain = sttChain(c);
+        String lastErr = "";
+        for (String model : chain) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                StringBuilder b = new StringBuilder();
+                b.append("{\"model\":\"").append(U.esc(model)).append("\",\"max_tokens\":400,\"temperature\":0,");
+                b.append("\"messages\":[{\"role\":\"user\",\"content\":[");
+                b.append("{\"type\":\"text\",\"text\":\"").append(U.esc(prompt)).append("\"},");
+                b.append("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"").append(b64)
+                        .append("\",\"format\":\"wav\"}}]}]}");
+                HttpResult r = post(url, Prefs.getApiKey(c), b.toString());
+                if (r.code >= 200 && r.code < 300) {
+                    noteCall();
+                    String text = readTranscript(r.body);
+                    if (text != null && !text.isEmpty()) {
+                        lastSttModel = model;
+                        Prefs.put(c, "lastSttModel", model);
+                        Log.add(Log.Kind.INFO, "التفريغ من " + model, U.clip(text, 90));
+                        return text;
+                    }
+                    lastErr = model + ": مفيش نص";
+                    break; // a live model that returns nothing: move on, do not retry it
+                }
+                lastErr = model + ": HTTP " + r.code;
+                if (r.code == 429 || r.code == 503 || r.code >= 500) {
+                    Log.add(Log.Kind.WARN, "الصوت: " + model + " رد " + r.code, "هجرب تاني أو أبدّل");
+                    sleep(attempt == 0 ? 500 : 1500);
+                    continue;
+                }
+                break; // a definitive refusal: try the next model
+            }
         }
-        noteCall();
+        sttCooldownUntil = System.currentTimeMillis() + 120_000L;
+        lastSttError = lastErr;
+        Log.add(Log.Kind.WARN, "كل موديلات الصوت فشلت — هجرب تاني بعد دقيقتين",
+                "آخر رد: " + lastErr);
+        return null;
+    }
+
+    private static String readTranscript(String body) {
         try {
-            JSONObject root = new JSONObject(r.body);
+            JSONObject root = new JSONObject(body);
             JSONObject msg = root.getJSONArray("choices").getJSONObject(0).optJSONObject("message");
             if (msg == null) return null;
             String content = msg.optString("content", "");
             if (content == null || content.trim().isEmpty()) {
-                // reasoning models sometimes spend the budget thinking; take the quoted answer
                 String reas = msg.optString("reasoning", "");
                 int q1 = reas.indexOf('"'), q2 = reas.lastIndexOf('"');
                 if (q1 >= 0 && q2 > q1 + 1) content = reas.substring(q1 + 1, q2);
             }
             if (content == null) return null;
             content = content.trim();
+            if (content.isEmpty()) return null;
             if (content.contains("فاضي") && content.length() < 12) return null;
             return content;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) { }
     }
 
     // ---- parsing ---------------------------------------------------------------

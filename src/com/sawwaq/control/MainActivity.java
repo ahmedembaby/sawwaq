@@ -241,6 +241,49 @@ public class MainActivity extends Activity {
                 12, U.WARN, false);
         note.setPadding(0, U.dp(this, 8), 0, 0);
         provCard.addView(note);
+        final TextView voiceStatus = U.tv(this, "", 11, U.MUTED, false);
+        voiceStatus.setPadding(0, U.dp(this, 8), 0, 0);
+        provCard.addView(voiceStatus);
+        final Runnable paintVoice = new Runnable() {
+            @Override
+            public void run() {
+                StringBuilder b = new StringBuilder();
+                b.append("موديلات الصوت بالترتيب:\n");
+                for (String m : Llm.sttChain(MainActivity.this)) b.append("• ").append(m).append('\n');
+                String last = Prefs.sp(MainActivity.this).getString("lastSttModel", "");
+                b.append("آخر واحد رد: ").append(last.isEmpty() ? "لسه" : last).append('\n');
+                if (Llm.sttCooldownUntil > System.currentTimeMillis()) {
+                    b.append("واقف مؤقتاً لـ ").append((Llm.sttCooldownUntil - System.currentTimeMillis()) / 1000).append("ث");
+                } else if (!Llm.lastSttError.isEmpty()) {
+                    b.append("آخر خطأ: ").append(Llm.lastSttError);
+                }
+                voiceStatus.setText(b.toString());
+            }
+        };
+        paintVoice.run();
+        LinearLayout voiceRow = new LinearLayout(this);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView refreshStt = U.button(this, "حدّث موديلات الصوت", U.CARD2);
+        TextView showStt = U.button(this, "اعرض الحالة", U.CARD2);
+        LinearLayout.LayoutParams v1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams v2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        v1.setMarginEnd(U.dp(this, 8));
+        voiceRow.addView(refreshStt, v1);
+        voiceRow.addView(showStt, v2);
+        provCard.addView(voiceRow, U.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, U.dp(this, 8)));
+        refreshStt.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Llm.refreshSttCatalogue(MainActivity.this);
+                toast("بجيب القائمة…");
+            }
+        });
+        showStt.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { paintVoice.run(); }
+        });
+
         TextView save = U.button(this, "حفظ الإعدادات", U.PURPLE_D);
         save.setOnClickListener(new View.OnClickListener() {
             @Override
