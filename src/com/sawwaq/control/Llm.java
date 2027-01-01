@@ -638,6 +638,14 @@ public class Llm {
                     }
                     Prefs.put(c, "geminiCatalogue", ids.toString());
                     Log.add(Log.Kind.INFO, "موديلات Gemini المتاحة: " + n, ids.toString());
+                    boolean hasTranscribe = ids.toString().contains("transcribe");
+                    if (hasTranscribe) {
+                        Log.add(Log.Kind.INFO, "موديل التفريغ gemini-transcribe متاح لمفتاحك",
+                                "هيتبعت الأول قبل أي موديل تاني");
+                    } else {
+                        Log.add(Log.Kind.WARN, "gemini-transcribe مش معروض لمفتاحك",
+                                "يعني إعداد في حساب جوجل مش مشكلة في التطبيق — هكمل بباقي الموديلات");
+                    }
                 } catch (Throwable t) {
                     Log.add(Log.Kind.WARN, "قائمة موديلات Gemini مش مفهومة", "");
                 }
