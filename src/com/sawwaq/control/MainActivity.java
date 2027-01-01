@@ -241,6 +241,12 @@ public class MainActivity extends Activity {
                 12, U.WARN, false);
         note.setPadding(0, U.dp(this, 8), 0, 0);
         provCard.addView(note);
+        EditText gkey = field(provCard, "مفتاح Gemini (اختياري)", "", true);
+        if (!Prefs.getGeminiKey(this).isEmpty()) gkey.setHint("محفوظ ومشفر");
+        provCard.addView(U.tv(this, "المفتاح ده بيتستخدم في حاجة واحدة: تفريغ صوتك لنص لما موديلات "
+                + "Kilo المجانية تكون واقعة. متشفر على الموبايل ومش بيتبعت لحد غير جوجل، "
+                + "ومش مطلوب عشان التطبيق يشتغل.", 11, U.MUTED, false));
+
         final TextView voiceStatus = U.tv(this, "", 11, U.MUTED, false);
         voiceStatus.setPadding(0, U.dp(this, 8), 0, 0);
         provCard.addView(voiceStatus);
@@ -293,6 +299,12 @@ public class MainActivity extends Activity {
                 Prefs.put(MainActivity.this, "fallback", fallback.getText().toString().trim());
                 String k = key.getText().toString().trim();
                 if (!k.isEmpty()) Prefs.setApiKey(MainActivity.this, k);
+                String gk = gkey.getText().toString().trim();
+                if (!gk.isEmpty()) {
+                    Prefs.setGeminiKey(MainActivity.this, gk);
+                    gkey.setText("");
+                    gkey.setHint("محفوظ ومشفر");
+                }
                 key.setText("");
                 key.setHint(Prefs.hasApiKey(MainActivity.this)
                         ? "محفوظ ومشفر — سيب الحقل فاضي عشان يفضل زي ما هو" : "المفتاح (اختياري)");

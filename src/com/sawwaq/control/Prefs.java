@@ -104,10 +104,26 @@ public class Prefs {
         return (SecretKey) ks.getKey(ALIAS, null);
     }
 
+    public static void setGeminiKey(Context c, String plain) {
+        store(c, "gkey", plain);
+    }
+
+    public static String getGeminiKey(Context c) {
+        return load(c, "gkey");
+    }
+
     public static void setApiKey(Context c, String plain) {
+        store(c, "apikey", plain);
+    }
+
+    public static String getApiKey(Context c) {
+        return load(c, "apikey");
+    }
+
+    private static void store(Context c, String slot, String plain) {
         try {
             if (plain == null || plain.trim().isEmpty()) {
-                sp(c).edit().remove("apikey").apply();
+                sp(c).edit().remove(slot).apply();
                 return;
             }
             Cipher ci = Cipher.getInstance("AES/GCM/NoPadding");
@@ -116,14 +132,14 @@ public class Prefs {
             byte[] ct = ci.doFinal(plain.trim().getBytes("UTF-8"));
             String packed = Base64.encodeToString(iv, Base64.NO_WRAP) + "."
                     + Base64.encodeToString(ct, Base64.NO_WRAP);
-            sp(c).edit().putString("apikey", packed).apply();
+            sp(c).edit().putString(slot, packed).apply();
         } catch (Exception e) {
             Log.add(Log.Kind.ERR, "مقدرتش أشفّر المفتاح: " + e.getClass().getSimpleName(), "");
         }
     }
 
-    public static String getApiKey(Context c) {
-        String packed = sp(c).getString("apikey", "");
+    private static String load(Context c, String slot) {
+        String packed = sp(c).getString(slot, "");
         if (packed == null || packed.isEmpty() || !packed.contains(".")) return "";
         try {
             String[] p = packed.split("\\.", 2);

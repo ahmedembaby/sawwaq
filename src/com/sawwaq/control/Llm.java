@@ -356,11 +356,71 @@ public class Llm {
                 break; // a definitive refusal: try the next model
             }
         }
+        String g = transcribeGemini(c, wav);
+        if (g != null && !g.isEmpty()) {
+            Log.add(Log.Kind.INFO, "التفريغ من " + lastSttModel, U.clip(g, 90));
+            return g;
+        }
         sttCooldownUntil = System.currentTimeMillis() + 120_000L;
         lastSttError = lastErr;
         Log.add(Log.Kind.WARN, "كل موديلات الصوت فشلت — هجرب تاني بعد دقيقتين",
                 "آخر رد: " + lastErr);
         return null;
+    }
+
+    /** Second path: Gemini takes audio as input tokens on its free tier. Only used when a key exists. */
+    private static String transcribeGemini(Context c, byte[] wav) {
+        String key = Prefs.getGeminiKey(c);
+        if (key == null || key.isEmpty()) return null;
+        String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+        String prompt = "فرّغ الكلام في المقطع. اكتب النص بس، بنفس اللغة. لو مفيش كلام مفهوم اكتب: فاضي";
+        String[] models = {"gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"};
+        for (String model : models) {
+            StringBuilder b = new StringBuilder();
+            b.append("{\"contents\":[{\"parts\":[{\"text\":\"").append(U.esc(prompt)).append("\"},");
+            b.append("{\"inline_data\":{\"mime_type\":\"audio/wav\",\"data\":\"").append(b64).append("\"}}]}]}");
+            for (int attempt = 0; attempt < 2; attempt++) {
+                HttpResult r = post("https://generativelanguage.googleapis.com/v1beta/models/"
+                        + model + ":generateContent?key=" + key, "", b.toString());
+                if (r.code >= 200 && r.code < 300) {
+                    String text = readGemini(r.body);
+                    if (text != null && !text.isEmpty()) {
+                        lastSttModel = "gemini:" + model;
+                        Prefs.put(c, "lastSttModel", lastSttModel);
+                        return text;
+                    }
+                    break;
+                }
+                Log.add(Log.Kind.WARN, "Gemini " + model + " رد " + r.code, "");
+                if (r.code == 429 || r.code == 503 || r.code >= 500) {
+                    sleep(attempt == 0 ? 600 : 1500);
+                    continue;
+                }
+                break; // 400/404: wrong model name or bad key, try the next one
+            }
+        }
+        return null;
+    }
+
+    private static String readGemini(String body) {
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray cands = root.optJSONArray("candidates");
+            if (cands == null || cands.length() == 0) return null;
+            JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+            JSONArray parts = content == null ? null : content.optJSONArray("parts");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; parts != null && i < parts.length(); i++) {
+                JSONObject part = parts.optJSONObject(i);
+                if (part != null) sb.append(part.optString("text", ""));
+            }
+            String text = sb.toString().trim();
+            if (text.isEmpty()) return null;
+            if (text.contains("فاضي") && text.length() < 12) return null;
+            return text;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static String readTranscript(String body) {
