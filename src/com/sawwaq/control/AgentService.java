@@ -98,6 +98,17 @@ public class AgentService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        try {
+            return handle(intent, flags, startId);
+        } catch (Throwable t) {
+            Log.add(Log.Kind.ERR, "خطأ في بدء الخدمة: " + t.getClass().getSimpleName(),
+                    U.clip(String.valueOf(t.getMessage()), 120));
+            try { finish("خطأ داخلي"); } catch (Throwable ignored) { }
+            return START_NOT_STICKY;
+        }
+    }
+
+    private int handle(Intent intent, int flags, int startId) {
         if (intent == null) return START_NOT_STICKY;
         String action = intent.getAction();
         if (ACT_STOP.equals(action)) {
@@ -151,17 +162,44 @@ public class AgentService extends Service {
                                 android.R.drawable.ic_menu_close_clear_cancel),
                         "إيقاف", stopPi).build());
         Notification n = b.build();
+        startWithTypes(n, withProjection, true);
+    }
+
+    /**
+     * Starts the foreground service, stepping down the declared types if the system refuses
+     * one of them. A refused type must not take the app down with it: the run stops, it does
+     * not crash.
+     */
+    private void startWithTypes(Notification n, boolean withProjection, boolean allowMic) {
         int type = 0;
         if (withProjection) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-        if (Prefs.listen(this)) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-        if (Build.VERSION.SDK_INT >= 34 || type == 0) {
-            type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        if (withProjection && allowMic && Prefs.listen(this) && canRecord()) {
+            type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
         }
-        if (Build.VERSION.SDK_INT >= 29 && type != 0) {
-            startForeground(NOTIF_ID, n, type);
-        } else {
-            startForeground(NOTIF_ID, n);
+        type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, type);
+            else startForeground(NOTIF_ID, n);
+        } catch (Throwable t) {
+            Log.add(Log.Kind.WARN, "النظام رفض نوع الخدمة (" + type + "): " + t.getClass().getSimpleName(),
+                    "هجرب من غير الميكروفون");
+            if (allowMic) {
+                startWithTypes(n, withProjection, false);
+            } else {
+                int plain = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, plain);
+                    else startForeground(NOTIF_ID, n);
+                } catch (Throwable t2) {
+                    Log.add(Log.Kind.ERR, "مقدرتش أشغّل الخدمة في المقدمة", "");
+                    throw new RuntimeException(t2);
+                }
+            }
         }
+    }
+
+    private boolean canRecord() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void channel() {
@@ -205,8 +243,7 @@ public class AgentService extends Service {
         startedAt = System.currentTimeMillis();
         state = "شغال";
         showOverlay();
-        if (Prefs.listen(this)
-                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+        if (Prefs.listen(this) && canRecord()) {
             voice = new Voice(this, new Voice.Sink() {
                 @Override
                 public void onCommand(String text) {

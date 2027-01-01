@@ -132,6 +132,29 @@ public class MainActivity extends Activity {
         root.addView(head, U.lp(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 0));
 
+        // last crash, if any, straight from the file it was written to
+        String crash = App.read(this);
+        if (!crash.isEmpty()) {
+            LinearLayout crashCard = U.card(this);
+            crashCard.setBackground(U.box(U.CARD2, U.BAD, 18, this));
+            crashCard.addView(U.tv(this, "التطبيق قفل آخر مرة — ده السبب", 15, U.BAD, true));
+            TextView crashText = U.tv(this, U.clip(crash, 1400), 10, U.MUTED, false);
+            crashText.setTextIsSelectable(true);
+            crashCard.addView(crashText);
+            TextView clear = U.button(this, "امسح التنبيه", U.CARD);
+            clear.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    App.clear(MainActivity.this);
+                    v.setVisibility(View.GONE);
+                }
+            });
+            crashCard.addView(clear, U.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, U.dp(this, 8)));
+            root.addView(crashCard, U.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, U.dp(this, 12)));
+        }
+
         // in-app update
         updateCard = U.card(this);
         updateCard.setVisibility(View.GONE);
@@ -615,14 +638,20 @@ public class MainActivity extends Activity {
                 toast("لازم توافق على تصوير الشاشة");
                 return;
             }
-            Intent svc = new Intent(this, AgentService.class)
-                    .setAction(AgentService.ACT_START)
-                    .putExtra(AgentService.EXTRA_GOAL, goalBox.getText().toString().trim())
-                    .putExtra(AgentService.EXTRA_CODE, res)
-                    .putExtra(AgentService.EXTRA_DATA, data);
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
-            else startService(svc);
-            toast("بدأت");
+            try {
+                Intent svc = new Intent(this, AgentService.class)
+                        .setAction(AgentService.ACT_START)
+                        .putExtra(AgentService.EXTRA_GOAL, goalBox.getText().toString().trim())
+                        .putExtra(AgentService.EXTRA_CODE, res)
+                        .putExtra(AgentService.EXTRA_DATA, data);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+                else startService(svc);
+                toast("بدأت");
+            } catch (Throwable t) {
+                Log.add(Log.Kind.ERR, "مقدرتش أبدأ الخدمة: " + t.getClass().getSimpleName(),
+                        U.clip(String.valueOf(t.getMessage()), 120));
+                toast("مقدرتش أبدأ — شوف السجل");
+            }
             refresh();
         } else if (req == REQ_SPEECH) {
             if (res == RESULT_OK && data != null) {
@@ -681,6 +710,12 @@ public class MainActivity extends Activity {
     // ---- in-app update -----------------------------------------------------------
 
     private void checkUpdate(boolean manual) {
+        try { checkUpdateInner(manual); } catch (Throwable t) {
+            Log.add(Log.Kind.WARN, "فحص التحديث وقع: " + t.getClass().getSimpleName(), "");
+        }
+    }
+
+    private void checkUpdateInner(boolean manual) {
         long last = Prefs.sp(this).getLong("lastCheckAt", 0L);
         if (!manual && System.currentTimeMillis() - last < 6L * 3600L * 1000L) return;
         Prefs.sp(this).edit().putLong("lastCheckAt", System.currentTimeMillis()).apply();
