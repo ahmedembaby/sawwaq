@@ -214,13 +214,26 @@ public class Llm {
                 lastErr = "رد غير مفهوم من " + model;
                 continue;
             }
-            lastErr = "HTTP " + r.code + " من " + model;
-            if (r.code == 404 && vision) {
-                lastErr = "الموديل مش بيدعم الصور: " + model;
+            lastErr = describe(r.code, r.body) + " من " + model;
+            boolean imageRefused = vision && (r.code == 400 || r.code == 404 || r.code == 415)
+                    && (r.body.toLowerCase().contains("image") || r.body.contains("صورة"));
+            if (imageRefused) {
+                // The tree is the default anyway: ask the same model again without the screenshot.
+                Log.add(Log.Kind.INFO, "الموديل " + model + " نص بس — هبعت الشجرة من غير صورة", "");
+                HttpResult r2 = post(url, key, buildBody(model, user.toString(), null));
+                if (r2.code >= 200 && r2.code < 300) {
+                    Reply p2 = parse(r2.body);
+                    p2.model = model;
+                    if (p2.ok()) {
+                        noteCall();
+                        return p2;
+                    }
+                }
+                lastErr = "الموديل " + model + " مش بيدعم الصورة ومردّش بالشجرة";
+                continue; // next model in the chain
             }
             Log.add(Log.Kind.WARN, "الموديل " + model + " مردّش (" + r.code + ")", U.clip(r.body, 160));
-            boolean visionMiss = (r.code == 404 || r.code == 400) && vision;
-            if (!visionMiss && r.code != 429 && r.code != 503 && r.code < 500) break;
+            if (r.code != 429 && r.code != 503 && r.code < 500) break;
         }
         out.error = lastErr.isEmpty() ? "مفيش رد من الموديل" : lastErr;
         return out;
@@ -244,6 +257,19 @@ public class Llm {
     }
 
     static class HttpResult { int code; String body = ""; }
+
+    /** Human words for a transport failure, so the log does not just say -1. */
+    static String describe(int code, String body) {
+        if (code == -1) {
+            String b = body == null ? "" : body;
+            if (b.contains("UnknownHost")) return "مفيش اتصال بالإنترنت (DNS)";
+            if (b.contains("Timeout") || b.contains("SocketTimeout")) return "الاتصال بطيء — انتهى الوقت";
+            if (b.contains("SSL") || b.contains("Certificate")) return "مشكلة شهادة أمان";
+            if (b.contains("Connect")) return "مقدرتش أوصل للسيرفر";
+            return "مفيش اتصال (" + b + ")";
+        }
+        return "HTTP " + code;
+    }
 
     private static HttpResult post(String url, String key, String body) {
         HttpResult r = new HttpResult();

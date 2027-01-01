@@ -285,6 +285,12 @@ public class MainActivity extends Activity {
                 } else if (!Llm.lastSttError.isEmpty()) {
                     b.append("آخر خطأ: ").append(Llm.lastSttError);
                 }
+                b.append("\nالمزودات: Kilo (من غير مفتاح) · Gemini ")
+                        .append(Prefs.getGeminiKey(MainActivity.this).isEmpty() ? "بدون مفتاح" : "بمفتاح")
+                        .append(" · Groq ")
+                        .append(Prefs.getGroqKey(MainActivity.this).isEmpty() ? "بدون مفتاح" : "بمفتاح")
+                        .append(" · كلمة السر ")
+                        .append(Prefs.wakeOn(MainActivity.this) ? "مقفولة" : "مفتوحة");
                 b.append("\nالمزود الشغال: ").append(Llm.activeProvider.isEmpty() ? "لسه مجرّبش" : Llm.activeProvider);
                 if (!Llm.lastFallbackReason.isEmpty()) b.append("\nآخر تبديل: ").append(Llm.lastFallbackReason);
                 voiceStatus.setText(b.toString());

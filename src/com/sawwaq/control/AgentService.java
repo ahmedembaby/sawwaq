@@ -509,10 +509,12 @@ public class AgentService extends Service {
         else if (hot) command = text.trim();
 
         if (command != null && command.trim().length() > 1) {
+            String why = wake ? "جت بعد كلمة «" + Prefs.wakePhrase(this) + "»"
+                    : (hot ? "جت بعد ما ضغطت اسمعني" : "كلمة السر مقفولة من الإعدادات — كل كلامك بيتنفّذ");
             pendingCommand = command.trim();
             armed = false;
             armedUntil = 0;
-            Log.add(Log.Kind.USER, "أمرك: " + U.clip(command, 90), "اتنفّذ فوراً بدل الخطة الجارية");
+            Log.add(Log.Kind.USER, "أمرك: " + U.clip(command, 90), why);
             refreshOverlay();
         } else if (wake) {
             armed = true;
