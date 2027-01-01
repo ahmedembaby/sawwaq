@@ -69,6 +69,7 @@ public class Cap {
                 bmp.recycle();
                 bmp = small;
             }
+            if (isBlack(bmp)) return null;
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             bmp.compress(Bitmap.CompressFormat.JPEG, quality, out);
             return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
@@ -78,6 +79,21 @@ public class Cap {
             if (img != null) img.close();
             if (bmp != null && !bmp.isRecycled()) bmp.recycle();
         }
+    }
+
+    /** True when the frame is essentially black: the system blanks capture while it protects content. */
+    private static boolean isBlack(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int lit = 0, sampled = 0;
+        for (int y = 0; y < h; y += Math.max(1, h / 12)) {
+            for (int x = 0; x < w; x += Math.max(1, w / 12)) {
+                int c = b.getPixel(x, y);
+                int lum = ((c >> 16) & 0xff) + ((c >> 8) & 0xff) + (c & 0xff);
+                if (lum > 36) lit++;
+                sampled++;
+            }
+        }
+        return sampled > 0 && lit == 0;
     }
 
     public void stop() {

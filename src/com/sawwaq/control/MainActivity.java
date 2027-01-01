@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -51,6 +52,7 @@ public class MainActivity extends Activity {
     private TextView updateTitle, updateBody, updateGo;
     private Update.Info pendingUpdate;
     private long downloadingId = -1;
+    private boolean captureTestOnly = false;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -207,7 +209,8 @@ public class MainActivity extends Activity {
                 "جرّب دلوقتي", new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        askCapture();
+                        captureTestOnly = true;
+                        requestCapture();
                     }
                 });
         overlayState = permRow(permCard, "الظهور فوق التطبيقات",
@@ -597,10 +600,22 @@ public class MainActivity extends Activity {
     }
 
     private void askCapture() {
+        captureTestOnly = false;
+        requestCapture();
+    }
+
+    /** Whole-screen sharing only: the agent has to work across apps, so a single-app share is useless. */
+    private void requestCapture() {
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         try {
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAP);
-        } catch (Exception e) {
+            Intent i;
+            if (Build.VERSION.SDK_INT >= 34) {
+                i = mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay());
+            } else {
+                i = mpm.createScreenCaptureIntent();
+            }
+            startActivityForResult(i, REQ_CAP);
+        } catch (Throwable t) {
             toast("مقدرتش أطلب تصوير الشاشة");
         }
     }
@@ -643,7 +658,8 @@ public class MainActivity extends Activity {
                         .setAction(AgentService.ACT_START)
                         .putExtra(AgentService.EXTRA_GOAL, goalBox.getText().toString().trim())
                         .putExtra(AgentService.EXTRA_CODE, res)
-                        .putExtra(AgentService.EXTRA_DATA, data);
+                        .putExtra(AgentService.EXTRA_DATA, data)
+                        .putExtra(AgentService.EXTRA_TEST, captureTestOnly);
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
                 else startService(svc);
                 toast("بدأت");

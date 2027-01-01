@@ -46,6 +46,7 @@ public class AgentService extends Service {
     public static final String EXTRA_GOAL = "goal";
     public static final String EXTRA_CODE = "code";
     public static final String EXTRA_DATA = "data";
+    public static final String EXTRA_TEST = "test";
 
     private static final String CHANNEL = "sawwaq_run";
     private static final int NOTIF_ID = 4111;
@@ -61,6 +62,7 @@ public class AgentService extends Service {
     public static volatile String lastReason = "";
     public static volatile boolean listening = false;
     public static volatile boolean armed = false;
+    public static volatile String micNote = "";
     private volatile long armedUntil = 0;
     private long lastIgnoredAt = 0;
     private static final String WAKE = "سواق";
@@ -129,6 +131,10 @@ public class AgentService extends Service {
             Intent data = intent.getParcelableExtra(EXTRA_DATA);
             if (!beginProjection(code, data)) {
                 finish("مقدرتش أبدأ تصوير الشاشة");
+                return START_NOT_STICKY;
+            }
+            if (intent.getBooleanExtra(EXTRA_TEST, false)) {
+                testCapture();
                 return START_NOT_STICKY;
             }
             if (!SawwaqA11y.ready()) {
@@ -234,6 +240,22 @@ public class AgentService extends Service {
 
     // ---- the loop ---------------------------------------------------------------
 
+    /** Consent was just granted: confirm a frame actually arrives, then stop. No run starts. */
+    private void testCapture() {
+        try {
+            String frame = cap == null ? null : cap.jpeg(760, 60);
+            if (frame == null) {
+                Log.add(Log.Kind.WARN, "التصوير شغال بس الصورة سودة",
+                        "النظام بيحمي المحتوى دلوقتي — مش مشكلة في التطبيق");
+            } else {
+                Log.add(Log.Kind.INFO, "التصوير شغال ✓", "الصورة وصلت");
+            }
+        } catch (Throwable t) {
+            Log.add(Log.Kind.ERR, "اختبار التصوير وقع: " + t.getClass().getSimpleName(), "");
+        }
+        finish("اختبار تصوير");
+    }
+
     private void startLoop() {
         running = true;
         steps = 0;
@@ -249,9 +271,25 @@ public class AgentService extends Service {
                 public void onCommand(String text) {
                     onSpeech(text);
                 }
+
+                @Override
+                public void onMicState(boolean live, String note) {
+                    listening = live;
+                    micNote = note == null ? "" : note;
+                    refreshOverlay();
+                }
             });
             voice.start();
-            listening = true;
+            ui.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (running && !listening) {
+                        Log.add(Log.Kind.WARN, "الميكروفون مش بيرد",
+                                micNote.isEmpty() ? "المستمع مفتحش — جرّب تكتب الأمر" : micNote);
+                        refreshOverlay();
+                    }
+                }
+            }, 6000);
         } else if (Prefs.listen(this)) {
             Log.add(Log.Kind.WARN, "مفيش صلاحية ميكروفون", "الاستماع مش هيشتغل في الجلسة دي");
         }
@@ -332,6 +370,10 @@ public class AgentService extends Service {
                 if (reply == null || !reply.ok()) {
                     String img = null;
                     if (Prefs.visionFallback(this) && cap != null) img = cap.jpeg(760, 60);
+                    if (img == null && Prefs.visionFallback(this)) {
+                        Log.add(Log.Kind.WARN, "الصورة طلعت سودة — النظام بيحمي المحتوى دلوقتي",
+                                "هكمل بالشجرة بس");
+                    }
                     if (img != null) {
                         Log.add(Log.Kind.MODEL, "الموديل محتاج يشوف الشاشة", "");
                         reply = askModel(nodes, history, img);
@@ -630,7 +672,7 @@ public class AgentService extends Service {
                     overlayState.setGravity(Gravity.CENTER);
                     card.addView(overlayState);
 
-                    overlayMic = U.button(AgentService.this, "🎤 اسمعني", U.PURPLE_D);
+                    overlayMic = U.button(AgentService.this, "اسمعني", U.PURPLE_D);
                     overlayMic.setTextSize(12);
                     overlayMic.setOnClickListener(new View.OnClickListener() {
                         @Override
@@ -687,7 +729,7 @@ public class AgentService extends Service {
                             LinearLayout.LayoutParams.WRAP_CONTENT, U.dp(AgentService.this, 6)));
 
                     stopLp = new WindowManager.LayoutParams(
-                            U.dp(AgentService.this, 96),
+                            U.dp(AgentService.this, 132),
                             WindowManager.LayoutParams.WRAP_CONTENT,
                             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
@@ -740,11 +782,12 @@ public class AgentService extends Service {
     private void refreshOverlay() {
         final String sText;
         final boolean hot = armed || System.currentTimeMillis() < armedUntil;
-        if (!listening) sText = "🔇 مش بيسمع";
-        else if (hot) sText = "🎤 اتكلم دلوقتي";
-        else if (!goal.isEmpty()) sText = "🎤 بينفّذ · اسمعني";
-        else sText = "🎤 بيسمع · " + Prefs.wakePhrase(this);
-        final String micLabel = hot ? "🎤 بسمعك" : "🎤 اسمعني";
+        if (!Prefs.listen(this)) sText = "الاستماع مقفول";
+        else if (!listening) sText = micNote.isEmpty() ? "بشغّل المستمع…" : "الميكروفون: " + micNote;
+        else if (hot) sText = "اتكلم دلوقتي";
+        else if (!goal.isEmpty()) sText = "بينفّذ · اسمعني";
+        else sText = "بيسمع · " + Prefs.wakePhrase(this);
+        final String micLabel = hot ? "بسمعك" : "اسمعني";
         ui.post(new Runnable() {
             @Override
             public void run() {

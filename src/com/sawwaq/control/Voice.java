@@ -22,7 +22,10 @@ import java.util.ArrayList;
  */
 public class Voice implements RecognitionListener {
 
-    public interface Sink { void onCommand(String text); }
+    public interface Sink {
+        void onCommand(String text);
+        void onMicState(boolean live, String note);
+    }
 
     private final Context ctx;
     private final Sink sink;
@@ -36,6 +39,10 @@ public class Voice implements RecognitionListener {
     private int consecutiveErrors;
     private int sessions;
     private long startedAt;
+    private boolean live;
+    private boolean triedNoLanguage;
+    private int lastLoggedError = -1;
+    private long lastErrorLogAt = 0;
 
     public Voice(Context c, Sink s) {
         this.ctx = c.getApplicationContext();
@@ -62,11 +69,13 @@ public class Voice implements RecognitionListener {
                 listen();
             }
         });
-        Log.add(Log.Kind.INFO, "الميكروفون شغال — اتكلم في أي وقت", "");
+        Log.add(Log.Kind.INFO, "بجرّب أشغّل المستمع", "الميكروفون بيتفتح دلوقتي");
     }
 
     public void stop() {
         running = false;
+        live = false;
+        try { sink.onMicState(false, ""); } catch (Throwable ignored) { }
         main.post(new Runnable() {
             @Override
             public void run() {
@@ -95,7 +104,7 @@ public class Voice implements RecognitionListener {
         }
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
+        if (!triedNoLanguage) i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG");
         i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         i.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900);
@@ -187,6 +196,21 @@ public class Voice implements RecognitionListener {
     @Override
     public void onError(int error) {
         if (!running) return;
+        live = false;
+        try { sink.onMicState(false, name(error)); } catch (Throwable ignored) { }
+        long now = System.currentTimeMillis();
+        if (error != lastLoggedError || now - lastErrorLogAt > 15000) {
+            lastLoggedError = error;
+            lastErrorLogAt = now;
+            Log.add(Log.Kind.WARN, "خطأ من المستمع: " + name(error) + " (" + error + ")", hint(error));
+        }
+        if ((error == 12 || error == 13) && !triedNoLanguage) {
+            // language not supported here: fall back to whatever the device is set to
+            triedNoLanguage = true;
+            Log.add(Log.Kind.INFO, "اللغة العربية مش متاحة للمستمع — هجرب لغة الجهاز", "");
+            restart(400);
+            return;
+        }
         switch (error) {
             case SpeechRecognizer.ERROR_NO_MATCH:
             case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
@@ -213,6 +237,35 @@ public class Voice implements RecognitionListener {
                 } else {
                     restart(600);
                 }
+        }
+    }
+
+    static String name(int e) {
+        switch (e) {
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "انتهاء وقت الشبكة";
+            case SpeechRecognizer.ERROR_NETWORK: return "مشكلة شبكة";
+            case SpeechRecognizer.ERROR_AUDIO: return "خطأ تسجيل صوت";
+            case SpeechRecognizer.ERROR_SERVER: return "خطأ سيرفر";
+            case SpeechRecognizer.ERROR_CLIENT: return "خطأ عميل";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "مفيش كلام";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "مفهمتش الكلام";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "المستمع مشغول";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "مفيش صلاحية ميكروفون";
+            case 11: return "خدمة الكلام مش موجودة";
+            case 12: return "اللغة مش مدعومة";
+            case 13: return "اللغة مش متاحة";
+            default: return "خطأ غير معروف";
+        }
+    }
+
+    static String hint(int e) {
+        switch (e) {
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "لازم تسمح بالميكروفون من إعدادات التطبيق";
+            case 11: return "الجهاز مفيهوش خدمة تحويل كلام — جرّب تكتب الأمر";
+            case 12: case 13: return "محرك الكلام مش بيعرف عربي — هجرب لغة الجهاز";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "هدّي وأجرب تاني";
+            case SpeechRecognizer.ERROR_NETWORK: return "التحويل بيحتاج نت";
+            default: return "";
         }
     }
 
