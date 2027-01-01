@@ -1,0 +1,279 @@
+package com.sawwaq.control;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Talks to an OpenAI-compatible chat endpoint (Kilo's gateway by default) and turns the
+ * reply into a small batch of actions. Calls are budgeted: the free gateways throttle per
+ * hour, so the loop asks for several actions at once and executes them without asking again.
+ */
+public class Llm {
+
+    public static class Action {
+        public String doName = "";
+        public String match = "";
+        public String text = "";
+        public String dir = "";
+        public String app = "";
+        public String summary = "";
+        public String question = "";
+        public String reason = "";
+        public int x = -1, y = -1, ms = 600;
+    }
+
+    public static class Reply {
+        public List<Action> actions = new ArrayList<>();
+        public String reason = "";
+        public String model = "";
+        public String error = "";
+        public boolean ok() { return error.isEmpty() && !actions.isEmpty(); }
+    }
+
+    private static final String SYS =
+            "أنت تشغّل تطبيق يتحكم في شاشة أندرويد من خلال شجرة الوصول (accessibility).\n"
+          + "توصلك قائمة العناصر الظاهرة على الشاشة الآن: رقم العنصر، نوعه، النص، الوصف، المعرّف، وإحداثياته.\n"
+          + "مهمتك: تنفّذ طلب المستخدم بخطوات صغيرة. أعد JSON فقط، من غير أي كلام حواليه.\n"
+          + "\n"
+          + "الشكل المطلوب:\n"
+          + "{\"reason\":\"سبب مختصر بالعربي\",\"actions\":[{\"do\":\"tap\",\"match\":\"نص العنصر\"}]}\n"
+          + "\n"
+          + "الأفعال المسموحة فقط:\n"
+          + "tap — يضغط عنصر. لازم match: النص أو الوصف كما هو مكتوب في القائمة.\n"
+          + "type — يكتب في حقل. لازم match (أو \"\" لأول حقل كتابة) و text.\n"
+          + "scroll — dir: up أو down.\n"
+          + "back, home, recents — أزرار النظام.\n"
+          + "open_app — app: اسم التطبيق كما يظهر للمستخدم.\n"
+          + "wait — ms: مدة الانتظار.\n"
+          + "done — summary: ملخص قصير لما تم.\n"
+          + "ask — question: لما تحتاج قرار من المستخدم.\n"
+          + "\n"
+          + "قواعد:\n"
+          + "- استخدم match بنص موجود حرفياً في القائمة، ومتخترعش إحداثيات.\n"
+          + "- خطط من 1 لـ 4 أفعال في الرد الواحد لما تكون واثق من التسلسل.\n"
+          + "- لو الشاشة فيها حقل كتابة فاضي ومحتاج تكتب فيه، ابدأ بـ tap عليه وبعدها type.\n"
+          + "- لو مفيش عنصر مناسب، استخدم scroll أو back بدل التخمين.\n"
+          + "- متكررش نفس الفعل اللي فشل قبل كده.\n"
+          + "- لو المطلوب خلص، أعد done.\n"
+          + "- متعملش أي فعل مالي أو حذف أو إرسال لشخص جديد من غير ما المستخدم يأكد (التطبيق بيسأله).\n";
+
+    // ---- rate budget -----------------------------------------------------------
+
+    private static final ArrayDeque<Long> HOUR = new ArrayDeque<>();
+    private static long lastCallAt = 0;
+
+    public static synchronized int callsThisHour() {
+        long now = System.currentTimeMillis();
+        while (!HOUR.isEmpty() && now - HOUR.peekFirst() > 3600_000L) HOUR.pollFirst();
+        return HOUR.size();
+    }
+
+    public static synchronized void noteCall() {
+        HOUR.addLast(System.currentTimeMillis());
+        lastCallAt = System.currentTimeMillis();
+    }
+
+    /** Seconds to wait before the next call is allowed (0 = go now). */
+    public static int waitSeconds(Context c) {
+        long now = System.currentTimeMillis();
+        int perHour = Prefs.perHour(c);
+        int gap = Prefs.minGapSec(c);
+        if (callsThisHour() >= perHour) {
+            Long oldest = HOUR.peekFirst();
+            if (oldest == null) return 0;
+            return (int) Math.max(1, (oldest + 3600_000L - now) / 1000);
+        }
+        long since = now - lastCallAt;
+        if (since < gap * 1000L) return (int) ((gap * 1000L - since) / 1000) + 1;
+        return 0;
+    }
+
+    // ---- request ---------------------------------------------------------------
+
+    public static Reply decide(Context c, String goal, List<String> history,
+                               String treePrompt, String jpegBase64) {
+        Reply out = new Reply();
+        String endpoint = Prefs.endpoint(c);
+        String key = Prefs.getApiKey(c);
+
+        List<String> chain = new ArrayList<>();
+        chain.add(Prefs.model(c));
+        String fb = Prefs.fallback(c);
+        if (fb != null && !fb.isEmpty()) {
+            for (String s : fb.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty() && !chain.contains(t)) chain.add(t);
+            }
+        }
+
+        StringBuilder user = new StringBuilder();
+        user.append("طلب المستخدم: ").append(goal).append("\n\n");
+        if (!history.isEmpty()) {
+            user.append("الخطوات اللي اتعملت:\n");
+            int from = Math.max(0, history.size() - 8);
+            for (int i = from; i < history.size(); i++) user.append("- ").append(history.get(i)).append('\n');
+            user.append('\n');
+        }
+        if (treePrompt != null && !treePrompt.isEmpty()) {
+            user.append("عناصر الشاشة الحالية:\n").append(treePrompt);
+        } else {
+            user.append("الشاشة الحالية: الصورة المرفقة.\n");
+        }
+
+        String lastErr = "";
+        for (String model : chain) {
+            boolean vision = jpegBase64 != null && !jpegBase64.isEmpty();
+            String body = buildBody(model, user.toString(), jpegBase64);
+            String base = endpoint.replaceAll("/+$", "");
+            String url;
+            if (base.endsWith("/chat/completions")) url = base;
+            else if (base.endsWith("/v1")) url = base + "/chat/completions";
+            else url = base + "/v1/chat/completions";
+            HttpResult r = post(url, key, body);
+            if (r.code >= 200 && r.code < 300) {
+                Reply p = parse(r.body);
+                p.model = model;
+                if (p.ok()) {
+                    noteCall();
+                    return p;
+                }
+                lastErr = "رد غير مفهوم من " + model;
+                continue;
+            }
+            lastErr = "HTTP " + r.code + " من " + model;
+            if (r.code == 404 && vision) {
+                lastErr = "الموديل مش بيدعم الصور: " + model;
+            }
+            Log.add(Log.Kind.WARN, "الموديل " + model + " مردّش (" + r.code + ")", U.clip(r.body, 160));
+            boolean visionMiss = (r.code == 404 || r.code == 400) && vision;
+            if (!visionMiss && r.code != 429 && r.code != 503 && r.code < 500) break;
+        }
+        out.error = lastErr.isEmpty() ? "مفيش رد من الموديل" : lastErr;
+        return out;
+    }
+
+    private static String buildBody(String model, String userText, String jpeg) {
+        StringBuilder b = new StringBuilder();
+        b.append("{\"model\":\"").append(U.esc(model)).append("\",");
+        b.append("\"max_tokens\":500,\"temperature\":0.1,");
+        b.append("\"messages\":[{\"role\":\"system\",\"content\":\"").append(U.esc(SYS)).append("\"},");
+        b.append("{\"role\":\"user\",\"content\":");
+        if (jpeg == null || jpeg.isEmpty()) {
+            b.append('"').append(U.esc(userText)).append('"');
+        } else {
+            b.append("[{\"type\":\"text\",\"text\":\"").append(U.esc(userText)).append("\"},");
+            b.append("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,")
+                    .append(jpeg).append("\"}}]");
+        }
+        b.append("}]}");
+        return b.toString();
+    }
+
+    static class HttpResult { int code; String body = ""; }
+
+    private static HttpResult post(String url, String key, String body) {
+        HttpResult r = new HttpResult();
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setRequestMethod("POST");
+            con.setConnectTimeout(12000);
+            con.setReadTimeout(30000);
+            con.setDoOutput(true);
+            con.setRequestProperty("Content-Type", "application/json");
+            con.setRequestProperty("Accept", "application/json");
+            if (key != null && !key.isEmpty()) con.setRequestProperty("Authorization", "Bearer " + key);
+            byte[] payload = body.getBytes("UTF-8");
+            con.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = con.getOutputStream();
+            os.write(payload);
+            os.flush();
+            os.close();
+            r.code = con.getResponseCode();
+            InputStream is = r.code >= 400 ? con.getErrorStream() : con.getInputStream();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                br.close();
+                r.body = sb.toString();
+            }
+        } catch (Exception e) {
+            r.code = -1;
+            r.body = e.getClass().getSimpleName() + ": " + e.getMessage();
+        } finally {
+            if (con != null) con.disconnect();
+        }
+        return r;
+    }
+
+    // ---- parsing ---------------------------------------------------------------
+
+    public static Reply parse(String body) {
+        Reply rep = new Reply();
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray choices = root.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) {
+                rep.error = "رد فاضي";
+                return rep;
+            }
+            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            String content = msg == null ? "" : msg.optString("content", "");
+            String json = extractJson(content);
+            if (json == null) {
+                rep.error = "مفيش JSON في الرد";
+                return rep;
+            }
+            JSONObject o = new JSONObject(json);
+            rep.reason = o.optString("reason", "");
+            JSONArray acts = o.optJSONArray("actions");
+            if (acts == null) {
+                if (o.has("do")) acts = new JSONArray().put(o);
+                else { rep.error = "مفيش actions"; return rep; }
+            }
+            for (int i = 0; i < acts.length() && i < 6; i++) {
+                JSONObject a = acts.optJSONObject(i);
+                if (a == null) continue;
+                Action ac = new Action();
+                ac.doName = a.optString("do", "").trim().toLowerCase();
+                ac.match = a.optString("match", "");
+                ac.text = a.optString("text", "");
+                ac.dir = a.optString("dir", "down");
+                ac.app = a.optString("app", "");
+                ac.summary = a.optString("summary", "");
+                ac.question = a.optString("question", "");
+                ac.reason = a.optString("reason", rep.reason);
+                ac.x = a.optInt("x", -1);
+                ac.y = a.optInt("y", -1);
+                ac.ms = a.optInt("ms", 600);
+                if (!ac.doName.isEmpty()) rep.actions.add(ac);
+            }
+            if (rep.actions.isEmpty()) rep.error = "مفيش أفعال";
+        } catch (Exception e) {
+            rep.error = "رد مش JSON سليم";
+        }
+        return rep;
+    }
+
+    private static String extractJson(String s) {
+        if (s == null) return null;
+        int a = s.indexOf('{');
+        int b = s.lastIndexOf('}');
+        if (a < 0 || b <= a) return null;
+        return s.substring(a, b + 1);
+    }
+}
