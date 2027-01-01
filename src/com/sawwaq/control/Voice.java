@@ -40,6 +40,9 @@ public class Voice implements RecognitionListener {
     private int sessions;
     private long startedAt;
     private boolean live;
+    private boolean everReady;
+    private int noMatchStreak;
+    private int silentNoMatch;
     private boolean triedNoLanguage;
     private int lastLoggedError = -1;
     private long lastErrorLogAt = 0;
@@ -88,6 +91,11 @@ public class Voice implements RecognitionListener {
 
     public boolean isRunning() {
         return running;
+    }
+
+    /** True once the recogniser has actually reported ready at least once. */
+    public boolean everReady() {
+        return everReady;
     }
 
     private void listen() {
@@ -182,6 +190,7 @@ public class Voice implements RecognitionListener {
     @Override
     public void onResults(Bundle results) {
         consecutiveErrors = 0;
+        noMatchStreak = 0;
         ArrayList<String> list = results == null ? null
                 : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         if (list != null && !list.isEmpty()) {
@@ -196,13 +205,41 @@ public class Voice implements RecognitionListener {
     @Override
     public void onError(int error) {
         if (!running) return;
+
+        // 6 and 7 are what a continuous listener hears all day: silence, or a sentence
+        // that was not meant for us. They are not faults and must not disturb anything.
+        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            noMatchStreak++;
+            consecutiveErrors = 0;
+            long now0 = System.currentTimeMillis();
+            if (now0 - lastErrorLogAt > 30000) {
+                lastErrorLogAt = now0;
+                Log.add(Log.Kind.INFO, "سمعت صوت من غير كلام مفهوم",
+                        "عادي — المستمع رجع يسمع تاني");
+            }
+            if (noMatchStreak >= 4 && !triedNoLanguage) {
+                triedNoLanguage = true;
+                noMatchStreak = 0;
+                Log.add(Log.Kind.INFO, "مفيش كلام عربي مفهوم — هجرب لغة الجهاز",
+                        "لو ده استمر: نزّل اللغة العربية للتحويل الصوتي من إعدادات الجهاز");
+                restart(300);
+                return;
+            }
+            if (noMatchStreak > 0 && noMatchStreak % 8 == 0 && triedNoLanguage) {
+                Log.add(Log.Kind.WARN, "لسه مش فاهم الكلام",
+                        "نزّل حزمة اللغة العربية: إعدادات ← الإدارة العامة ← اللغة ← التحويل الصوتي");
+            }
+            restart(150);
+            return;
+        }
+
         live = false;
         try { sink.onMicState(false, name(error)); } catch (Throwable ignored) { }
         long now = System.currentTimeMillis();
         if (error != lastLoggedError || now - lastErrorLogAt > 15000) {
             lastLoggedError = error;
             lastErrorLogAt = now;
-            Log.add(Log.Kind.WARN, "خطأ من المستمع: " + name(error) + " (" + error + ")", hint(error));
+            Log.add(Log.Kind.WARN, "عطل في المستمع: " + name(error) + " (" + error + ")", hint(error));
         }
         if ((error == 12 || error == 13) && !triedNoLanguage) {
             // language not supported here: fall back to whatever the device is set to

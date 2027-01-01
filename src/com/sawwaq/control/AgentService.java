@@ -283,7 +283,7 @@ public class AgentService extends Service {
             ui.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (running && !listening) {
+                    if (running && voice != null && !voice.everReady()) {
                         Log.add(Log.Kind.WARN, "الميكروفون مش بيرد",
                                 micNote.isEmpty() ? "المستمع مفتحش — جرّب تكتب الأمر" : micNote);
                         refreshOverlay();
