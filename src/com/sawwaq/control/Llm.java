@@ -107,6 +107,66 @@ public class Llm {
     public static Reply decide(Context c, String goal, List<String> history,
                                String treePrompt, String jpegBase64) {
         Reply out = new Reply();
+        for (String prov : providerChain(c)) {
+            Reply r = "gemini".equals(prov)
+                    ? decideGemini(c, goal, history, treePrompt, jpegBase64)
+                    : decideKilo(c, goal, history, treePrompt, jpegBase64);
+            if (r.ok()) {
+                activeProvider = prov;
+                return r;
+            }
+            lastFallbackReason = prov + ": " + r.error;
+            Log.add(Log.Kind.WARN, "المزود " + prov + " مردّش — بجرّب التاني",
+                    U.clip(r.error, 90));
+        }
+        out.error = lastFallbackReason.isEmpty() ? "مفيش رد من أي مزود" : lastFallbackReason;
+        return out;
+    }
+
+    private static Reply decideGemini(Context c, String goal, List<String> history,
+                                      String treePrompt, String jpegBase64) {
+        Reply rep = new Reply();
+        String key = Prefs.getGeminiKey(c);
+        if (key == null || key.isEmpty()) {
+            rep.error = "مفيش مفتاح Gemini";
+            return rep;
+        }
+        StringBuilder user = new StringBuilder();
+        user.append("طلب المستخدم: ").append(goal).append("\n\n");
+        if (!history.isEmpty()) {
+            user.append("الخطوات اللي اتعملت:\n");
+            int from = Math.max(0, history.size() - 8);
+            for (int i = from; i < history.size(); i++) user.append("- ").append(history.get(i)).append('\n');
+        }
+        user.append("\nعناصر الشاشة الحالية:\n").append(treePrompt == null ? "" : treePrompt);
+        String model = Prefs.geminiModel(c);
+        StringBuilder b = new StringBuilder();
+        b.append("{\"system_instruction\":{\"parts\":[{\"text\":\"").append(U.esc(SYS)).append("\"}]},");
+        b.append("\"contents\":[{\"parts\":[{\"text\":\"").append(U.esc(user.toString())).append("\"}");
+        if (jpegBase64 != null && !jpegBase64.isEmpty()) {
+            b.append(",{\"inline_data\":{\"mime_type\":\"image/jpeg\",\"data\":\"").append(jpegBase64).append("\"}}");
+        }
+        b.append("]}],\"generationConfig\":{\"temperature\":0.1,\"maxOutputTokens\":500}}");
+        HttpResult r = post("https://generativelanguage.googleapis.com/v1beta/models/"
+                + model + ":generateContent?key=" + key, "", b.toString());
+        if (r.code < 200 || r.code >= 300) {
+            rep.error = "Gemini HTTP " + r.code;
+            return rep;
+        }
+        noteCall();
+        String text = readGemini(r.body);
+        if (text == null) {
+            rep.error = "Gemini مردّش نص";
+            return rep;
+        }
+        Reply parsed = parseActions(text);
+        parsed.model = "gemini:" + model;
+        return parsed;
+    }
+
+    private static Reply decideKilo(Context c, String goal, List<String> history,
+                                    String treePrompt, String jpegBase64) {
+        Reply out = new Reply();
         String endpoint = Prefs.endpoint(c);
         String key = Prefs.getApiKey(c);
 
@@ -222,6 +282,24 @@ public class Llm {
         return r;
     }
 
+    public static volatile String activeProvider = "";
+    public static volatile String lastFallbackReason = "";
+
+    /** Preferred provider first, the other one second when it is usable. */
+    public static java.util.List<String> providerChain(Context c) {
+        java.util.List<String> out = new ArrayList<>();
+        String pref = Prefs.provider(c);
+        boolean hasGemini = !Prefs.getGeminiKey(c).isEmpty();
+        if ("gemini".equals(pref)) {
+            if (hasGemini) out.add("gemini");
+            out.add("kilo");
+        } else {
+            out.add("kilo");
+            if (hasGemini) out.add("gemini");
+        }
+        return out;
+    }
+
     public static final String[] STT_FALLBACKS = {
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
     };
@@ -326,6 +404,13 @@ public class Llm {
 
         List<String> chain = sttChain(c);
         String lastErr = "";
+        if ("gemini".equals(Prefs.provider(c)) && !Prefs.getGeminiKey(c).isEmpty()) {
+            String g0 = transcribeGemini(c, wav);
+            if (g0 != null && !g0.isEmpty()) {
+                Log.add(Log.Kind.INFO, "التفريغ من " + lastSttModel, U.clip(g0, 90));
+                return g0;
+            }
+        }
         for (String model : chain) {
             for (int attempt = 0; attempt < 2; attempt++) {
                 StringBuilder b = new StringBuilder();
@@ -450,22 +535,14 @@ public class Llm {
 
     // ---- parsing ---------------------------------------------------------------
 
-    public static Reply parse(String body) {
+    public static Reply parseActions(String content) {
         Reply rep = new Reply();
+        String json = extractJson(content);
+        if (json == null) {
+            rep.error = "مفيش JSON في الرد";
+            return rep;
+        }
         try {
-            JSONObject root = new JSONObject(body);
-            JSONArray choices = root.optJSONArray("choices");
-            if (choices == null || choices.length() == 0) {
-                rep.error = "رد فاضي";
-                return rep;
-            }
-            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
-            String content = msg == null ? "" : msg.optString("content", "");
-            String json = extractJson(content);
-            if (json == null) {
-                rep.error = "مفيش JSON في الرد";
-                return rep;
-            }
             JSONObject o = new JSONObject(json);
             rep.reason = o.optString("reason", "");
             JSONArray acts = o.optJSONArray("actions");
@@ -491,6 +568,24 @@ public class Llm {
                 if (!ac.doName.isEmpty()) rep.actions.add(ac);
             }
             if (rep.actions.isEmpty()) rep.error = "مفيش أفعال";
+        } catch (Throwable t) {
+            rep.error = "رد مش JSON سليم";
+        }
+        return rep;
+    }
+
+    public static Reply parse(String body) {
+        Reply rep = new Reply();
+        try {
+            JSONObject root = new JSONObject(body);
+            JSONArray choices = root.optJSONArray("choices");
+            if (choices == null || choices.length() == 0) {
+                rep.error = "رد فاضي";
+                return rep;
+            }
+            JSONObject msg = choices.getJSONObject(0).optJSONObject("message");
+            String content = msg == null ? "" : msg.optString("content", "");
+            return parseActions(content);
         } catch (Exception e) {
             rep.error = "رد مش JSON سليم";
         }

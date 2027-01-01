@@ -61,6 +61,17 @@ public class Prefs {
         return (v == null || v.trim().isEmpty()) ? DEFAULT_STT : v.trim();
     }
 
+    /** "kilo" or "gemini": the provider tried first. The other is the automatic fallback. */
+    public static String provider(Context c) {
+        String v = sp(c).getString("provider", "kilo");
+        return "gemini".equals(v) ? "gemini" : "kilo";
+    }
+
+    public static String geminiModel(Context c) {
+        String v = sp(c).getString("geminiModel", "gemini-3.8-flash");
+        return (v == null || v.trim().isEmpty()) ? "gemini-3.8-flash" : v.trim();
+    }
+
     public static boolean wakeOn(Context c) { return sp(c).getBoolean("wakeOn", true); }
 
     public static String wakePhrase(Context c) {

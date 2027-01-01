@@ -241,6 +241,23 @@ public class MainActivity extends Activity {
                 12, U.WARN, false);
         note.setPadding(0, U.dp(this, 8), 0, 0);
         provCard.addView(note);
+        Switch preferGemini = new Switch(this);
+        preferGemini.setText("استخدم Gemini الأول (لو المفتاح متسجل)");
+        preferGemini.setTextColor(U.TXT);
+        preferGemini.setTextSize(13);
+        preferGemini.setChecked("gemini".equals(Prefs.provider(this)));
+        preferGemini.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(android.widget.CompoundButton b, boolean v) {
+                Prefs.put(MainActivity.this, "provider", v ? "gemini" : "kilo");
+                toast(v ? "Gemini الأول، وKilo بديل تلقائي" : "Kilo الأول، وGemini بديل تلقائي");
+            }
+        });
+        provCard.addView(preferGemini, U.lp(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, U.dp(this, 8)));
+        provCard.addView(U.tv(this, "التبديل تلقائي: لو المزود الأول وقع أو خلص، التطبيق بيكمل على التاني "
+                + "من غير ما تفتح الإعدادات.", 11, U.MUTED, false));
+
         EditText gkey = field(provCard, "مفتاح Gemini (اختياري)", "", true);
         if (!Prefs.getGeminiKey(this).isEmpty()) gkey.setHint("محفوظ ومشفر");
         provCard.addView(U.tv(this, "المفتاح ده بيتستخدم في حاجة واحدة: تفريغ صوتك لنص لما موديلات "
@@ -263,6 +280,8 @@ public class MainActivity extends Activity {
                 } else if (!Llm.lastSttError.isEmpty()) {
                     b.append("آخر خطأ: ").append(Llm.lastSttError);
                 }
+                b.append("\nالمزود الشغال: ").append(Llm.activeProvider.isEmpty() ? "لسه مجرّبش" : Llm.activeProvider);
+                if (!Llm.lastFallbackReason.isEmpty()) b.append("\nآخر تبديل: ").append(Llm.lastFallbackReason);
                 voiceStatus.setText(b.toString());
             }
         };
