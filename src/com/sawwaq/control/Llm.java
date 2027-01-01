@@ -284,6 +284,8 @@ public class Llm {
 
     public static volatile String activeProvider = "";
     public static volatile boolean sttBusy = false;
+    public static volatile long groqCooldownUntil = 0;
+    public static final String GROQ_MODEL = "whisper-large-v3-turbo";
     public static volatile String lastFallbackReason = "";
 
     /** Preferred provider first, the other one second when it is usable. */
@@ -407,7 +409,14 @@ public class Llm {
 
         List<String> chain = sttChain(c);
         String lastErr = "";
-        if ("gemini".equals(Prefs.provider(c)) && !Prefs.getGeminiKey(c).isEmpty()) {
+
+        String groq = transcribeGroq(c, wav);
+        if (groq != null && !groq.isEmpty()) {
+            Log.add(Log.Kind.INFO, "التفريغ من " + lastSttModel, U.clip(groq, 90));
+            return groq;
+        }
+
+        if (!Prefs.getGeminiKey(c).isEmpty()) {
             String g0 = transcribeGemini(c, wav);
             if (g0 != null && !g0.isEmpty()) {
                 Log.add(Log.Kind.INFO, "التفريغ من " + lastSttModel, U.clip(g0, 90));
@@ -460,6 +469,86 @@ public class Llm {
         }
     }
 
+    /** Groq's Whisper: fast and cheap, but 100 requests a day, so a 429 parks it for a while. */
+    private static String transcribeGroq(Context c, byte[] wav) {
+        String key = Prefs.getGroqKey(c);
+        if (key == null || key.isEmpty()) return null;
+        if (System.currentTimeMillis() < groqCooldownUntil) return null;
+        String boundary = "----sawwaq" + System.currentTimeMillis();
+        try {
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            java.io.ByteArrayOutputStream head = new java.io.ByteArrayOutputStream();
+            String part1 = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
+                    + GROQ_MODEL + "\r\n";
+            String part2 = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n";
+            String part3 = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
+                    + "Content-Type: audio/wav\r\n\r\n";
+            body.write(part1.getBytes("UTF-8"));
+            body.write(part2.getBytes("UTF-8"));
+            body.write(part3.getBytes("UTF-8"));
+            body.write(wav);
+            body.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
+            HttpResult r = postBytes("https://api.groq.com/openai/v1/audio/transcriptions", key,
+                    "multipart/form-data; boundary=" + boundary, body.toByteArray());
+            if (r.code >= 200 && r.code < 300) {
+                noteCall();
+                String text = new JSONObject(r.body).optString("text", "");
+                if (!isEmptyAnswer(text)) {
+                    lastSttModel = "groq:" + GROQ_MODEL;
+                    Prefs.put(c, "lastSttModel", lastSttModel);
+                    return text;
+                }
+                Log.add(Log.Kind.WARN, "Groq رجع نص فاضي", "");
+                return null;
+            }
+            if (r.code == 429) {
+                groqCooldownUntil = System.currentTimeMillis() + 15 * 60_000L;
+                Log.add(Log.Kind.WARN, "Groq خلص حصته — واقف ١٥ دقيقة", U.clip(r.body, 100));
+            } else {
+                Log.add(Log.Kind.WARN, "Groq رد " + r.code, U.clip(r.body, 100));
+            }
+            return null;
+        } catch (Throwable t) {
+            Log.add(Log.Kind.WARN, "Groq وقع: " + t.getClass().getSimpleName(), "");
+            return null;
+        }
+    }
+
+    private static HttpResult postBytes(String url, String key, String contentType, byte[] payload) {
+        HttpResult r = new HttpResult();
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setRequestMethod("POST");
+            con.setConnectTimeout(15000);
+            con.setReadTimeout(60000);
+            con.setDoOutput(true);
+            con.setRequestProperty("Content-Type", contentType);
+            if (key != null && !key.isEmpty()) con.setRequestProperty("Authorization", "Bearer " + key);
+            con.setFixedLengthStreamingMode(payload.length);
+            java.io.OutputStream os = con.getOutputStream();
+            os.write(payload);
+            os.flush();
+            os.close();
+            r.code = con.getResponseCode();
+            java.io.InputStream is = r.code >= 400 ? con.getErrorStream() : con.getInputStream();
+            if (is != null) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+                br.close();
+                r.body = sb.toString();
+            }
+        } catch (Exception e) {
+            r.code = -1;
+            r.body = e.getClass().getSimpleName();
+        } finally {
+            if (con != null) con.disconnect();
+        }
+        return r;
+    }
+
     /** Second path: Gemini takes audio as input tokens on its free tier. Only used when a key exists. */
     private static String transcribeGemini(Context c, byte[] wav) {
         String key = Prefs.getGeminiKey(c);
@@ -497,6 +586,13 @@ public class Llm {
     /** Real ids only: the configured one, then whatever the API listed for this key. */
     static java.util.List<String> geminiModels(Context c) {
         java.util.List<String> out = new ArrayList<>();
+        String cached0 = Prefs.sp(c).getString("geminiCatalogue", "");
+        if (cached0 != null) {
+            for (String s : cached0.split(",")) {
+                String t = s.trim();
+                if (t.contains("transcribe") && !out.contains(t)) out.add(t);
+            }
+        }
         out.add(Prefs.geminiModel(c));
         String cached = Prefs.sp(c).getString("geminiCatalogue", "");
         if (cached != null && !cached.isEmpty()) {
@@ -536,7 +632,7 @@ public class Llm {
                         if (!gen) continue;
                         String name = m.optString("name", "");
                         if (name.startsWith("models/")) name = name.substring(7);
-                        if (!name.contains("flash")) continue; // speed matters more than depth here
+                        if (!name.contains("flash") && !name.contains("transcribe")) continue;
                         if (n++ > 0) ids.append(',');
                         ids.append(name);
                     }

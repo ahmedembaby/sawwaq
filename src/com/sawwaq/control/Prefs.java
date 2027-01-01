@@ -123,6 +123,14 @@ public class Prefs {
         return load(c, "gkey");
     }
 
+    public static void setGroqKey(Context c, String plain) {
+        store(c, "qkey", plain);
+    }
+
+    public static String getGroqKey(Context c) {
+        return load(c, "qkey");
+    }
+
     public static void setApiKey(Context c, String plain) {
         store(c, "apikey", plain);
     }

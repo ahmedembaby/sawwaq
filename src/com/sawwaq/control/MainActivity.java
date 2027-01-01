@@ -264,6 +264,11 @@ public class MainActivity extends Activity {
                 + "Kilo المجانية تكون واقعة. متشفر على الموبايل ومش بيتبعت لحد غير جوجل، "
                 + "ومش مطلوب عشان التطبيق يشتغل.", 11, U.MUTED, false));
 
+        EditText qkey = field(provCard, "مفتاح Groq (اختياري)", "", true);
+        if (!Prefs.getGroqKey(this).isEmpty()) qkey.setHint("محفوظ ومشفر");
+        provCard.addView(U.tv(this, "Groq بيفرّغ بصوت ويسبر: أسرع وأرخص، بس حصته ١٠٠ طلب في اليوم — "
+                + "لو خلصت بيوقف ١٥ دقيقة وبيرجع لوحده.", 11, U.MUTED, false));
+
         final TextView voiceStatus = U.tv(this, "", 11, U.MUTED, false);
         voiceStatus.setPadding(0, U.dp(this, 8), 0, 0);
         provCard.addView(voiceStatus);
@@ -318,6 +323,12 @@ public class MainActivity extends Activity {
                 Prefs.put(MainActivity.this, "fallback", fallback.getText().toString().trim());
                 String k = key.getText().toString().trim();
                 if (!k.isEmpty()) Prefs.setApiKey(MainActivity.this, k);
+                String qk = qkey.getText().toString().trim();
+                if (!qk.isEmpty()) {
+                    Prefs.setGroqKey(MainActivity.this, qk);
+                    qkey.setText("");
+                    qkey.setHint("محفوظ ومشفر");
+                }
                 String gk = gkey.getText().toString().trim();
                 if (!gk.isEmpty()) {
                     Prefs.setGeminiKey(MainActivity.this, gk);
