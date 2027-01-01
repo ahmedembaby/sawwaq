@@ -828,6 +828,7 @@ public class AgentService extends Service {
         final String sText;
         final boolean hot = armed || System.currentTimeMillis() < armedUntil;
         if (!Prefs.listen(this)) sText = "الاستماع مقفول";
+        else if (Llm.sttBusy) sText = "بيفرّغ كلامك…";
         else if (serverVoice && System.currentTimeMillis() < Llm.sttCooldownUntil) sText = "الصوت واقف — اكتب أمرك";
         else if (!listening) sText = micNote.isEmpty() ? "بشغّل المستمع…" : "الميكروفون: " + micNote;
         else if (hot) sText = "اتكلم دلوقتي";

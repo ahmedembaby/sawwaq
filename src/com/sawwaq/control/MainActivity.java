@@ -323,6 +323,7 @@ public class MainActivity extends Activity {
                     Prefs.setGeminiKey(MainActivity.this, gk);
                     gkey.setText("");
                     gkey.setHint("محفوظ ومشفر");
+                    Llm.refreshGeminiModels(MainActivity.this);
                 }
                 key.setText("");
                 key.setHint(Prefs.hasApiKey(MainActivity.this)

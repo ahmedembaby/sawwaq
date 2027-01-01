@@ -283,6 +283,7 @@ public class Llm {
     }
 
     public static volatile String activeProvider = "";
+    public static volatile boolean sttBusy = false;
     public static volatile String lastFallbackReason = "";
 
     /** Preferred provider first, the other one second when it is usable. */
@@ -395,6 +396,8 @@ public class Llm {
             lastSttError = "كل موديلات الصوت واقعة — هستنى " + ((sttCooldownUntil - now) / 1000) + "ث";
             return null;
         }
+        sttBusy = true;
+        try {
         String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
         String prompt = "فرّغ الكلام المسموع في الملف. اكتب النص بس من غير أي شرح، "
                 + "وبنفس اللغة اللي اتكلم بيها. لو مفيش كلام مفهوم اكتب: فاضي";
@@ -429,7 +432,8 @@ public class Llm {
                         Log.add(Log.Kind.INFO, "التفريغ من " + model, U.clip(text, 90));
                         return text;
                     }
-                    lastErr = model + ": مفيش نص";
+                    lastErr = model + ": رجع نص فاضي";
+                    Log.add(Log.Kind.WARN, "الموديل رجع نص فاضي", model);
                     break; // a live model that returns nothing: move on, do not retry it
                 }
                 lastErr = model + ": HTTP " + r.code;
@@ -451,6 +455,9 @@ public class Llm {
         Log.add(Log.Kind.WARN, "كل موديلات الصوت فشلت — هجرب تاني بعد دقيقتين",
                 "آخر رد: " + lastErr);
         return null;
+        } finally {
+            sttBusy = false;
+        }
     }
 
     /** Second path: Gemini takes audio as input tokens on its free tier. Only used when a key exists. */
@@ -459,7 +466,7 @@ public class Llm {
         if (key == null || key.isEmpty()) return null;
         String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
         String prompt = "فرّغ الكلام في المقطع. اكتب النص بس، بنفس اللغة. لو مفيش كلام مفهوم اكتب: فاضي";
-        String[] models = {"gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"};
+        java.util.List<String> models = geminiModels(c);
         for (String model : models) {
             StringBuilder b = new StringBuilder();
             b.append("{\"contents\":[{\"parts\":[{\"text\":\"").append(U.esc(prompt)).append("\"},");
@@ -487,6 +494,61 @@ public class Llm {
         return null;
     }
 
+    /** Real ids only: the configured one, then whatever the API listed for this key. */
+    static java.util.List<String> geminiModels(Context c) {
+        java.util.List<String> out = new ArrayList<>();
+        out.add(Prefs.geminiModel(c));
+        String cached = Prefs.sp(c).getString("geminiCatalogue", "");
+        if (cached != null && !cached.isEmpty()) {
+            for (String s : cached.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty() && !out.contains(t)) out.add(t);
+            }
+        }
+        if (!out.contains("gemini-3.8-flash")) out.add("gemini-3.8-flash");
+        return out;
+    }
+
+    /** Asks Gemini which models this key can actually call, instead of guessing ids. */
+    public static void refreshGeminiModels(Context c) {
+        final String key = Prefs.getGeminiKey(c);
+        if (key == null || key.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpResult r = get("https://generativelanguage.googleapis.com/v1beta/models?key=" + key, "");
+                if (r.code < 200 || r.code >= 300) {
+                    Log.add(Log.Kind.WARN, "مقدرتش أجيب موديلات Gemini", "HTTP " + r.code);
+                    return;
+                }
+                try {
+                    JSONArray arr = new JSONObject(r.body).optJSONArray("models");
+                    StringBuilder ids = new StringBuilder();
+                    int n = 0;
+                    for (int i = 0; arr != null && i < arr.length(); i++) {
+                        JSONObject m = arr.optJSONObject(i);
+                        if (m == null) continue;
+                        JSONArray methods = m.optJSONArray("supportedGenerationMethods");
+                        boolean gen = false;
+                        for (int k = 0; methods != null && k < methods.length(); k++) {
+                            if ("generateContent".equals(methods.optString(k))) gen = true;
+                        }
+                        if (!gen) continue;
+                        String name = m.optString("name", "");
+                        if (name.startsWith("models/")) name = name.substring(7);
+                        if (!name.contains("flash")) continue; // speed matters more than depth here
+                        if (n++ > 0) ids.append(',');
+                        ids.append(name);
+                    }
+                    Prefs.put(c, "geminiCatalogue", ids.toString());
+                    Log.add(Log.Kind.INFO, "موديلات Gemini المتاحة: " + n, ids.toString());
+                } catch (Throwable t) {
+                    Log.add(Log.Kind.WARN, "قائمة موديلات Gemini مش مفهومة", "");
+                }
+            }
+        }, "sawwaq-gem").start();
+    }
+
     private static String readGemini(String body) {
         try {
             JSONObject root = new JSONObject(body);
@@ -500,12 +562,21 @@ public class Llm {
                 if (part != null) sb.append(part.optString("text", ""));
             }
             String text = sb.toString().trim();
-            if (text.isEmpty()) return null;
-            if (text.contains("فاضي") && text.length() < 12) return null;
+            if (isEmptyAnswer(text)) return null;
             return text;
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /** "null", empty, or the model's own "nothing here" answer — never real speech. */
+    static boolean isEmptyAnswer(String s) {
+        if (s == null) return true;
+        String t = s.trim();
+        if (t.isEmpty()) return true;
+        if (t.equalsIgnoreCase("null") || t.equals("فاضي") || t.equals("فارغ")) return true;
+        if (t.length() < 12 && (t.contains("فاضي") || t.toLowerCase().contains("no speech"))) return true;
+        return false;
     }
 
     private static String readTranscript(String body) {
@@ -521,8 +592,7 @@ public class Llm {
             }
             if (content == null) return null;
             content = content.trim();
-            if (content.isEmpty()) return null;
-            if (content.contains("فاضي") && content.length() < 12) return null;
+            if (isEmptyAnswer(content)) return null;
             return content;
         } catch (Throwable t) {
             return null;
