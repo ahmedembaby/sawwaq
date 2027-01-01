@@ -69,6 +69,9 @@ public class AgentService extends Service {
     private volatile String pendingCommand = null;
     private volatile boolean closing = false;
     private Voice voice;
+    private Recorder recorder;
+    private volatile long lastSpeechAt = 0;
+    private volatile boolean serverVoice = false;
 
     private MediaProjection projection;
     private Cap cap;
@@ -256,6 +259,45 @@ public class AgentService extends Service {
         finish("اختبار تصوير");
     }
 
+    /** After a stretch with no words from the device recogniser, record and let the model read it. */
+    private void watchVoice() {
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!running) return;
+                if (!serverVoice && Prefs.listen(AgentService.this)
+                        && System.currentTimeMillis() - lastSpeechAt > 25000) {
+                    switchToServerVoice();
+                }
+                ui.postDelayed(this, 10000);
+            }
+        }, 10000);
+    }
+
+    private void switchToServerVoice() {
+        serverVoice = true;
+        if (voice != null) { voice.stop(); voice = null; }
+        listening = false;
+        Log.add(Log.Kind.INFO, "الجهاز مش بيفهم الكلام — هسجل وأبعته للموديل يفرّغه",
+                "أول كلام هيتحول لنص ويتنفّذ");
+        recorder = new Recorder(this, new Recorder.Sink() {
+            @Override
+            public void onText(String text) {
+                onSpeech(text);
+            }
+
+            @Override
+            public void onState(boolean live, String note) {
+                listening = live;
+                micNote = note == null ? "" : note;
+                refreshOverlay();
+            }
+        });
+        recorder.start();
+        lastSpeechAt = System.currentTimeMillis();
+        refreshOverlay();
+    }
+
     private void startLoop() {
         running = true;
         steps = 0;
@@ -280,6 +322,7 @@ public class AgentService extends Service {
                 }
             });
             voice.start();
+            lastSpeechAt = System.currentTimeMillis();
             ui.postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -290,6 +333,7 @@ public class AgentService extends Service {
                     }
                 }
             }, 6000);
+            watchVoice();
         } else if (Prefs.listen(this)) {
             Log.add(Log.Kind.WARN, "مفيش صلاحية ميكروفون", "الاستماع مش هيشتغل في الجلسة دي");
         }
@@ -456,6 +500,7 @@ public class AgentService extends Service {
     /** Only speech addressed to it becomes a command: a wake word, or an explicit "اسمعني" tap. */
     private void onSpeech(String text) {
         if (text == null) return;
+        lastSpeechAt = System.currentTimeMillis();
         String norm = U.norm(text);
         boolean wake = hasWake(norm);
         boolean hot = armed || System.currentTimeMillis() < armedUntil;
@@ -924,6 +969,7 @@ public class AgentService extends Service {
     private void cleanup() {
         running = false;
         if (voice != null) { voice.stop(); voice = null; }
+        if (recorder != null) { recorder.stop(); recorder = null; }
         listening = false;
         hideOverlay();
         closeConfirm();

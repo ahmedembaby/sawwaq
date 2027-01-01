@@ -2,6 +2,8 @@ package com.sawwaq.control;
 
 import android.content.Context;
 
+import android.util.Base64;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -218,6 +220,48 @@ public class Llm {
             if (con != null) con.disconnect();
         }
         return r;
+    }
+
+    /** Sends one recorded utterance to a model that reads audio and returns the words. */
+    public static String transcribe(Context c, byte[] wav) {
+        if (wav == null || wav.length < 8000) return null;
+        String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+        String model = Prefs.sttModel(c);
+        String prompt = "فرّغ الكلام المسموع في الملف. اكتب النص بس من غير أي شرح، "
+                + "وبنفس اللغة اللي اتكلم بيها. لو مفيش كلام مفهوم اكتب: فاضي";
+        StringBuilder b = new StringBuilder();
+        b.append("{\"model\":\"").append(U.esc(model)).append("\",\"max_tokens\":400,\"temperature\":0,");
+        b.append("\"messages\":[{\"role\":\"user\",\"content\":[");
+        b.append("{\"type\":\"text\",\"text\":\"").append(U.esc(prompt)).append("\"},");
+        b.append("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"").append(b64)
+                .append("\",\"format\":\"wav\"}}]}]}");
+        String base = Prefs.endpoint(c).replaceAll("/+$", "");
+        String url = base.endsWith("/chat/completions") ? base
+                : (base.endsWith("/v1") ? base + "/chat/completions" : base + "/v1/chat/completions");
+        HttpResult r = post(url, Prefs.getApiKey(c), b.toString());
+        if (r.code < 200 || r.code >= 300) {
+            Log.add(Log.Kind.WARN, "تفريغ الصوت: HTTP " + r.code, U.clip(r.body, 120));
+            return null;
+        }
+        noteCall();
+        try {
+            JSONObject root = new JSONObject(r.body);
+            JSONObject msg = root.getJSONArray("choices").getJSONObject(0).optJSONObject("message");
+            if (msg == null) return null;
+            String content = msg.optString("content", "");
+            if (content == null || content.trim().isEmpty()) {
+                // reasoning models sometimes spend the budget thinking; take the quoted answer
+                String reas = msg.optString("reasoning", "");
+                int q1 = reas.indexOf('"'), q2 = reas.lastIndexOf('"');
+                if (q1 >= 0 && q2 > q1 + 1) content = reas.substring(q1 + 1, q2);
+            }
+            if (content == null) return null;
+            content = content.trim();
+            if (content.contains("فاضي") && content.length() < 12) return null;
+            return content;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ---- parsing ---------------------------------------------------------------

@@ -54,6 +54,13 @@ public class Prefs {
     public static boolean confirmDanger(Context c) { return sp(c).getBoolean("confirmDanger", true); }
     public static boolean visionFallback(Context c) { return sp(c).getBoolean("visionFallback", true); }
     public static boolean listen(Context c) { return sp(c).getBoolean("listen", true); }
+    public static final String DEFAULT_STT = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free";
+
+    public static String sttModel(Context c) {
+        String v = sp(c).getString("sttModel", DEFAULT_STT);
+        return (v == null || v.trim().isEmpty()) ? DEFAULT_STT : v.trim();
+    }
+
     public static boolean wakeOn(Context c) { return sp(c).getBoolean("wakeOn", true); }
 
     public static String wakePhrase(Context c) {

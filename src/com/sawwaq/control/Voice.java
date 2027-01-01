@@ -189,6 +189,7 @@ public class Voice implements RecognitionListener {
 
     @Override
     public void onResults(Bundle results) {
+        everReady = true;
         consecutiveErrors = 0;
         noMatchStreak = 0;
         ArrayList<String> list = results == null ? null
@@ -205,6 +206,7 @@ public class Voice implements RecognitionListener {
     @Override
     public void onError(int error) {
         if (!running) return;
+        everReady = true;
 
         // 6 and 7 are what a continuous listener hears all day: silence, or a sentence
         // that was not meant for us. They are not faults and must not disturb anything.
@@ -307,7 +309,7 @@ public class Voice implements RecognitionListener {
     }
 
     @Override public void onReadyForSpeech(Bundle params) { }
-    @Override public void onBeginningOfSpeech() { }
+    @Override public void onBeginningOfSpeech() { everReady = true; }
     @Override public void onRmsChanged(float rmsdB) { }
     @Override public void onBufferReceived(byte[] buffer) { }
     @Override public void onEndOfSpeech() { }
